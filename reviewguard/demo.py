@@ -2,7 +2,7 @@
 import tempfile
 from pathlib import Path
 
-from . import publication, rules
+from . import feeds, publication, rules
 from .audit import verify_segment
 from .cli import operate
 from .contract import encode, require
@@ -110,8 +110,110 @@ def exercise(root):
         end = verify_segment(journal["segment"])
         audit = run("auditor", "verify-shop", {"shop":"tea"})
         require(audit["valid"] and audit["journal"] == end, "demo", "历史账或审计链未通过独立核验")
+        linked = exercise_links(root, time)
         return {"before": initial["counted_reviews"], "after_exclusion": interim["counted_reviews"],
-                "after_appeal": final["counted_reviews"], "publication": last["digest"], "audited": end["seq"]}
+                "after_appeal": final["counted_reviews"], "publication": last["digest"],
+                "audited": end["seq"], **linked}
+
+
+def exercise_links(root, time):
+    """Two cases with different progress are linked, locally rechecked and separated again."""
+    with Desk(root) as desk:
+        def run(actor, command, data=None):
+            return operate(desk, actor, command, data or {}, time)
+
+        time += 20
+        # Two similar evaluations arrive through one signed source; a third arrives separately.
+        run("order-feed", "register-delivery", {
+            "id": "link-purchase-b", "shop": "bread", "customer": "link-viewer-b",
+            "service": "visit", "completed": time - 60,
+        })
+        key = feeds.make_key(root, {"stream": "bread-comments", "edition": 1})
+        run("admin", "register-stream", {
+            "id": "bread-comments", "owner": "review-feed", "kind": "review",
+            "shop": "bread", "commitment": key["commitment"],
+        })
+        batch = feeds.seal(root, {
+            "stream": "bread-comments", "edition": 1, "sequence": 1, "previous": None,
+            "occasion": time, "items": [
+                {"id": "link-review-a", "shop": "bread", "customer": "link-viewer-a",
+                 "service": "visit", "stars": 2, "comment": "合成服务体验，等候时间较长", "observed": time},
+                {"id": "link-review-b", "shop": "bread", "customer": "link-viewer-b", "service": "visit",
+                 "stars": 5, "comment": "合成服务体验，等候时间较长", "observed": time,
+                 "delivery": "link-purchase-b"},
+            ],
+        })
+        first = run("review-feed", "receive-source", batch)
+        require([item["weight"] for item in first["items"]] == [1, 4],
+                "demo", "关联演练来件权重不符")
+        run("review-feed", "receive-review", {
+            "id": "link-review-c", "shop": "bread", "customer": "link-viewer-c", "service": "visit",
+            "stars": 4, "comment": "合成服务体验，等候时间较长", "observed": time,
+        })
+        left = run("investigator", "open-case", {
+            "id": "link-early", "shop": "bread", "reviews": ["link-review-a"], "purpose": "先核查来件来源",
+        })
+        right = run("investigator", "open-case", {
+            "id": "link-late", "shop": "bread", "reviews": ["link-review-b", "link-review-c"],
+            "purpose": "等待批次来源核查",
+        })
+        confirmed = run("source-check", "submit-evidence", {
+            "id": "link-source-a", "case": left["id"], "review": "link-review-a",
+            "review_digest": first["items"][0]["fingerprint"], "kind": "source-confirmed",
+            "observed": time, "note": "来源核验确认首条来件独立",
+        })
+        settled = run("judge", "rule-case", {"id": left["id"], "decisions": [{
+            "review": "link-review-a", "evidence": left["evidence"][0]["digest"],
+            "action": "retain", "basis": "legitimate", "note": "独立确认保持计分",
+        }]})
+        link = run("investigator", "register-link", {
+            "id": "link-pair", "shop": "bread", "left": left["id"], "right": right["id"],
+            "source": confirmed["digest"], "note": "两案来件同批到达，但保留各自核验结果",
+            "coverage": [
+                {"left_review": "link-review-a", "right_review": "link-review-b",
+                 "classification": "shared-material", "note": "同一来源批次转入"},
+                {"left_review": "link-review-a", "right_review": "link-review-c",
+                 "classification": "similar-wording", "note": "仅文本相近，联系尚未证实"},
+            ],
+        })
+        merged = run("investigator", "merge-link", {"id": link["id"], "expected": link["digest"]})
+        require(merged["state"] == "merged", "demo", "关联没有合并调查范围")
+        view = run("investigator", "link", {"id": link["id"]})
+        require(view["original_rulings"][0]["preserved"], "demo", "合并改写了已决案件")
+        pending = {item["review"]: item for item in view["pending"]["right"]}
+        require(pending["link-review-b"]["handled_by"] == left["id"], "demo", "同一材料待核对象没有交回先行案件")
+        require(pending["link-review-c"]["handled_by"] == right["id"], "demo", "仅表述相近的待核对象不应转交他案")
+        check = run("auditor", "link-check", {"id": link["id"]})
+        require(not check["requires_adjustment"], "demo", "关联在证据仍有效时已需调整")
+        disavowed = run("source-check", "submit-evidence", {
+            "id": "link-source-c", "case": right["id"], "review": "link-review-c",
+            "review_digest": desk.find("SELECT fingerprint FROM reviews WHERE id=?",
+                                        ("link-review-c",), "评价")["fingerprint"],
+            "kind": "source-disavowed", "observed": time,
+            "note": "现场核验显示该条来源实际不适用",
+        })
+        check = run("auditor", "link-check", {"id": link["id"]})
+        require(check["requires_adjustment"], "demo", "来源不适用后关联未被检出需调整")
+        adjusted = run("investigator", "adjust-link", {
+            "link": link["id"], "case": right["id"], "reviews": ["link-review-c"],
+            "purpose": "来源核验撤回，局部复核该待核对象",
+        })
+        require(adjusted["case_status"] == "open" and adjusted["peer_untouched"] == left["id"],
+                "demo", "局部复核影响了另一案")
+        require(adjusted["separated"] == [{"left_review": "link-review-a",
+                                          "right_review": "link-review-c"}],
+                "demo", "不适用证据未使对应关联重新分开")
+        after = run("investigator", "link", {"id": link["id"]})
+        require(after["link"]["state"] == "merged" and after["merged_coverage"] == 1,
+                "demo", "只有部分关联应保持合并")
+        original = run("auditor", "link-ruling", {"link": link["id"], "case": left["id"]})
+        require(original["unchanged"] and original["ruling"] == settled["digest"],
+                "demo", "原裁决被关联改写")
+        audit = run("auditor", "verify-shop", {"shop": "bread"})
+        require(audit["valid"], "demo", "关联后审计未通过")
+        return {"link_state": after["link"]["state"], "link_separated": after["separated_count"],
+                "link_ruling": original["ruling"], "link_pending": len(adjusted["pending_individual"]),
+                "disavowed": disavowed["digest"]}
 
 
 def main():

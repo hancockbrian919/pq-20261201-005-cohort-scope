@@ -10,6 +10,28 @@ from .contract import choice, encode, fields, fingerprint, key, require
 
 
 ROLES = ("admin", "seller", "intake", "investigator", "adjudicator", "auditor")
+LINKS_SCHEMA = """
+CREATE TABLE case_links (
+    id TEXT PRIMARY KEY, shop TEXT NOT NULL REFERENCES shops(id),
+    left_case TEXT NOT NULL REFERENCES cases(id), right_case TEXT NOT NULL REFERENCES cases(id),
+    relation TEXT NOT NULL, source TEXT NOT NULL, coverage TEXT NOT NULL, note TEXT NOT NULL,
+    state TEXT NOT NULL, registered_by TEXT NOT NULL REFERENCES members(id),
+    registered INTEGER NOT NULL, supersedes TEXT REFERENCES case_links(id), digest TEXT NOT NULL
+);
+CREATE INDEX case_links_by_shop ON case_links(shop,id);
+CREATE TABLE link_splits (
+    id TEXT PRIMARY KEY, link TEXT NOT NULL REFERENCES case_links(id),
+    coverage TEXT NOT NULL, reason TEXT NOT NULL, actor TEXT NOT NULL REFERENCES members(id),
+    recorded INTEGER NOT NULL, digest TEXT NOT NULL
+);
+CREATE INDEX link_splits_by_link ON link_splits(link,recorded,id);
+CREATE TABLE link_merges (
+    id TEXT PRIMARY KEY, link TEXT NOT NULL REFERENCES case_links(id),
+    actor TEXT NOT NULL REFERENCES members(id), merged INTEGER NOT NULL,
+    coverage TEXT NOT NULL, report TEXT NOT NULL, digest TEXT NOT NULL
+);
+CREATE INDEX link_merges_by_link ON link_merges(link,merged,id);
+"""
 SCHEMA = """
 CREATE TABLE members (
     id TEXT PRIMARY KEY, organization TEXT NOT NULL, role TEXT NOT NULL,
@@ -131,6 +153,17 @@ CREATE TABLE journal (
 );
 PRAGMA user_version=1;
 """
+SCHEMA = SCHEMA.replace("PRAGMA user_version=1;", LINKS_SCHEMA + "PRAGMA user_version=1;")
+
+
+def upgrade(desk):
+    """Bring a v1 review desk up to date by adding link tables when absent."""
+    present = bool(desk.scalar(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='case_links'"))
+    if present:
+        return False
+    desk.db.executescript("BEGIN IMMEDIATE;" + LINKS_SCHEMA)
+    return True
 
 
 @dataclass(frozen=True)
@@ -177,6 +210,7 @@ class Desk:
             self.db.execute("PRAGMA foreign_keys=ON")
             self.db.execute("PRAGMA journal_mode=WAL")
             require(self.scalar("PRAGMA user_version") == 1, "storage", "审查库版本不受支持")
+            upgrade(self)
         except BaseException:
             self.db.close()
             raise

@@ -84,7 +84,23 @@ def export(desk, actor, at, body):
     }
     stamp = fingerprint(report)
     verify({"packet": report, "expected": stamp, "shop": case["shop"]})
-    return {"packet": report, "digest": stamp}
+    return {"packet": report, "digest": stamp, "links": _links(desk, case, at)}
+
+
+def _links(desk, case, at):
+    found = []
+    for link in desk.rows("""
+        SELECT * FROM case_links WHERE (left_case=? OR right_case=?) AND registered<=?
+        ORDER BY registered,id
+    """, case["id"], case["id"], at):
+        merged = desk.row("SELECT digest,merged FROM link_merges WHERE link=? ORDER BY merged DESC LIMIT 1",
+                          link["id"])
+        found.append({
+            "link": link["id"], "relation": link["relation"], "state": link["state"],
+            "coverage": json.loads(link["coverage"]), "digest": link["digest"],
+            "merge_digest": merged["digest"] if merged else None,
+        })
+    return found
 
 
 def _validate_case(specimen):

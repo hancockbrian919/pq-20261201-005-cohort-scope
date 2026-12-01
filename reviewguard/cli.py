@@ -6,7 +6,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import appeals, assess, audit, cases, evidence, feeds, intake, notices, packet, publication, reconcile, regression, report, reweight, rules
+from . import appeals, assess, audit, cases, evidence, feeds, intake, links, notices, packet, publication, reconcile, regression, report, reweight, rules
 from .contract import Rejected, encode, number, read, require
 from .ledger import Desk, ROLES, add_member, add_shop, disable_member
 
@@ -38,6 +38,10 @@ MUTATIONS = {
     "rule-case": ({"adjudicator"}, cases.rule_case),
     "submit-appeal": ({"seller", "intake"}, appeals.submit),
     "decide-appeal": ({"adjudicator"}, appeals.decide),
+    "register-link": ({"investigator"}, links.register),
+    "merge-link": ({"investigator"}, links.merge),
+    "split-link": ({"investigator"}, links.split),
+    "adjust-link": ({"investigator"}, links.adjust),
     "publish-score": ({"auditor"}, publication.issue),
 }
 ALL = set(ROLES)
@@ -65,6 +69,10 @@ READS = {
     "assessment-history": (PRIVATE, assess.history),
     "case": (ALL, cases.show),
     "cases": (ALL, cases.queue),
+    "link": (PRIVATE, links.show),
+    "links": (PRIVATE, links.page),
+    "link-ruling": (PRIVATE, links.ruling),
+    "link-check": ({"investigator", "auditor"}, links.check),
     "evidence": (PRIVATE, evidence.list_evidence),
     "appeal": (ALL, appeals.show),
     "appeals": (ALL, appeals.page),

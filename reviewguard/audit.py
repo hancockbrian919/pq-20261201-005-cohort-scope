@@ -2,7 +2,7 @@
 import json
 from collections import defaultdict
 
-from . import effects, publication
+from . import effects, links as registry, publication
 from .contract import array, fields, fingerprint, key, number, require, sha
 
 
@@ -105,19 +105,29 @@ def _publications(desk, shop):
     return issues, len(rows)
 
 
+def _links(desk, shop):
+    issues = []
+    for link in desk.rows("SELECT * FROM case_links WHERE shop=?", shop):
+        if not registry._authentic(desk, link):
+            issues.append({"kind": "case-link", "link": link["id"]})
+    return issues
+
+
 def verify_shop(desk, actor, _at, body):
     fields(body, ("shop",))
     shop = desk.shop(body["shop"])["id"]
     actor.scope(shop)
     effects_issues, review_count = _effects(desk, shop)
     release_issues, release_count = _publications(desk, shop)
+    link_issues = _links(desk, shop)
     integrity = desk.scalar("PRAGMA quick_check")
     links = len(desk.rows("PRAGMA foreign_key_check"))
     return {
-        "shop": shop, "valid": integrity == "ok" and not links and not effects_issues and not release_issues,
+        "shop": shop, "valid": integrity == "ok" and not links and not effects_issues
+        and not release_issues and not link_issues,
         "review_count": review_count, "release_count": release_count,
         "storage": integrity, "foreign_key_errors": links,
-        "issues": effects_issues + release_issues,
+        "issues": effects_issues + release_issues + link_issues,
         "journal": _journal(desk) if actor.shop is None else None,
     }
 
